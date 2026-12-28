@@ -1,0 +1,378 @@
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
+entity ds3231_lcd_top is
+    generic (
+        LCD_ADDR    : std_logic_vector(6 downto 0) := "0100111";
+        DS3231_ADDR : std_logic_vector(6 downto 0) := "1101000"
+    );
+    port (
+        clk     : in    std_logic;
+        reset_n : in    std_logic;
+        i2c_scl : inout std_logic;
+        i2c_sda : inout std_logic;
+        led_err : out   std_logic
+    );
+end entity ds3231_lcd_top;
+
+architecture rtl of ds3231_lcd_top is
+    signal i2c_ena     : std_logic := '0';
+    signal i2c_addr    : std_logic_vector(6 downto 0) := (others => '0');
+    signal i2c_rw      : std_logic := '0';
+    signal i2c_data_wr : std_logic_vector(7 downto 0) := (others => '0');
+    signal i2c_busy    : std_logic;
+    signal i2c_data_rd : std_logic_vector(7 downto 0);
+    signal i2c_ack_err : std_logic;
+    signal busy_prev   : std_logic := '0';
+    signal busy_cnt    : integer range 0 to 15 := 0;
+
+    type byte_arr_t is array (0 to 6) of std_logic_vector(7 downto 0);
+    signal rtc_data : byte_arr_t := (others => (others => '0'));
+
+    constant MS_1   : integer := 100_000;
+    constant MS_5   : integer := 500_000;
+    constant MS_50  : integer := 5_000_000;
+    constant MS_500 : integer := 50_000_000;
+    constant US_100 : integer := 10_000;
+
+    constant LCD_BL      : std_logic := '1';
+    constant LCD_EN      : std_logic := '1';
+    constant LCD_RS_CMD  : std_logic := '0';
+    constant LCD_RS_DATA : std_logic := '1';
+
+    type char_arr_t is array (0 to 15) of std_logic_vector(7 downto 0);
+    signal line1 : char_arr_t := (others => x"20");
+    signal line2 : char_arr_t := (others => x"20");
+
+    type state_t is (
+        PWR_WAIT,
+        LCD_INIT_SEND,
+        LCD_CMD_WAIT,
+        RTC_READ,
+        UPDATE_BUF,
+        LCD_SHOW_L1_ADDR,
+        LCD_SHOW_L1_DATA,
+        LCD_SHOW_L2_ADDR,
+        LCD_SHOW_L2_DATA,
+        DELAY_REFRESH
+    );
+    signal state     : state_t := PWR_WAIT;
+    signal delay_cnt : integer := 0;
+    signal init_step : integer range 0 to 7 := 0;
+    signal char_idx  : integer range 0 to 15 := 0;
+
+    signal tx_busy     : std_logic := '0';
+    signal tx_start    : std_logic := '0';
+    signal tx_byte     : std_logic_vector(7 downto 0) := (others => '0');
+    signal tx_rs       : std_logic := '0';
+    signal tx_nib_only : std_logic := '0';
+    signal tx_phase    : integer range 0 to 4 := 0;
+    signal tx_wait     : integer := 0;
+    signal tx_done     : std_logic := '0';
+
+    function bcd_to_ascii(n : std_logic_vector(3 downto 0)) return std_logic_vector is
+    begin
+        return x"3" & n;
+    end function;
+
+    function c(ch : character) return std_logic_vector is
+    begin
+        return std_logic_vector(to_unsigned(character'pos(ch), 8));
+    end function;
+begin
+    led_err <= i2c_ack_err;
+
+    u_i2c : entity work.i2c_master
+        generic map (
+            INPUT_CLK => 100_000_000,
+            BUS_CLK   => 100_000
+        )
+        port map (
+            clk       => clk,
+            reset_n   => reset_n,
+            ena       => i2c_ena,
+            addr      => i2c_addr,
+            rw        => i2c_rw,
+            data_wr   => i2c_data_wr,
+            busy      => i2c_busy,
+            data_rd   => i2c_data_rd,
+            ack_error => i2c_ack_err,
+            sda       => i2c_sda,
+            scl       => i2c_scl
+        );
+
+    line1(0)  <= c('T'); line1(1)  <= c('i'); line1(2)  <= c('m'); line1(3)  <= c('e');
+    line1(4)  <= c(':'); line1(5)  <= c(' ');
+    line1(6)  <= bcd_to_ascii("00" & rtc_data(2)(5 downto 4));
+    line1(7)  <= bcd_to_ascii(rtc_data(2)(3 downto 0));
+    line1(8)  <= c(':');
+    line1(9)  <= bcd_to_ascii('0' & rtc_data(1)(6 downto 4));
+    line1(10) <= bcd_to_ascii(rtc_data(1)(3 downto 0));
+    line1(11) <= c(':');
+    line1(12) <= bcd_to_ascii('0' & rtc_data(0)(6 downto 4));
+    line1(13) <= bcd_to_ascii(rtc_data(0)(3 downto 0));
+    line1(14) <= c(' '); line1(15) <= c(' ');
+
+    line2(0)  <= c('D'); line2(1)  <= c('a'); line2(2)  <= c('t'); line2(3)  <= c('e');
+    line2(4)  <= c(':'); line2(5)  <= c(' ');
+    line2(6)  <= bcd_to_ascii("00" & rtc_data(4)(5 downto 4));
+    line2(7)  <= bcd_to_ascii(rtc_data(4)(3 downto 0));
+    line2(8)  <= c('/');
+    line2(9)  <= bcd_to_ascii("000" & rtc_data(5)(4));
+    line2(10) <= bcd_to_ascii(rtc_data(5)(3 downto 0));
+    line2(11) <= c('/');
+    line2(12) <= c('2'); line2(13) <= c('0');
+    line2(14) <= bcd_to_ascii(rtc_data(6)(7 downto 4));
+    line2(15) <= bcd_to_ascii(rtc_data(6)(3 downto 0));
+
+    main_fsm : process(clk, reset_n)
+    begin
+        if reset_n = '0' then
+            state     <= PWR_WAIT;
+            delay_cnt <= 0;
+            init_step <= 0;
+            char_idx  <= 0;
+            i2c_ena   <= '0';
+            busy_prev <= '0';
+            busy_cnt  <= 0;
+            tx_start  <= '0';
+            tx_phase  <= 0;
+            tx_busy   <= '0';
+            tx_done   <= '0';
+            tx_wait   <= 0;
+            rtc_data  <= (others => (others => '0'));
+        elsif rising_edge(clk) then
+            busy_prev <= i2c_busy;
+            tx_done   <= '0';
+
+            if tx_start = '1' and tx_busy = '0' then
+                tx_start <= '0';
+                tx_busy  <= '1';
+                tx_phase <= 0;
+                tx_wait  <= 0;
+            elsif tx_busy = '1' then
+                case tx_phase is
+                    when 0 =>
+                        i2c_addr    <= LCD_ADDR;
+                        i2c_rw      <= '0';
+                        i2c_data_wr <= tx_byte(7 downto 4) & LCD_BL & LCD_EN & '0' & tx_rs;
+                        i2c_ena     <= '1';
+                        if busy_prev = '0' and i2c_busy = '1' then
+                            i2c_ena  <= '0';
+                            tx_phase <= 1;
+                        end if;
+                    when 1 =>
+                        if i2c_busy = '0' then
+                            if tx_wait < US_100 then
+                                tx_wait <= tx_wait + 1;
+                            else
+                                i2c_addr    <= LCD_ADDR;
+                                i2c_rw      <= '0';
+                                i2c_data_wr <= tx_byte(7 downto 4) & LCD_BL & '0' & '0' & tx_rs;
+                                i2c_ena     <= '1';
+                                if busy_prev = '0' and i2c_busy = '1' then
+                                    i2c_ena <= '0';
+                                    tx_wait <= 0;
+                                    if tx_nib_only = '1' then
+                                        tx_phase <= 4;
+                                    else
+                                        tx_phase <= 2;
+                                    end if;
+                                end if;
+                            end if;
+                        end if;
+                    when 2 =>
+                        if i2c_busy = '0' then
+                            if tx_wait < US_100 then
+                                tx_wait <= tx_wait + 1;
+                            else
+                                i2c_addr    <= LCD_ADDR;
+                                i2c_rw      <= '0';
+                                i2c_data_wr <= tx_byte(3 downto 0) & LCD_BL & LCD_EN & '0' & tx_rs;
+                                i2c_ena     <= '1';
+                                if busy_prev = '0' and i2c_busy = '1' then
+                                    i2c_ena  <= '0';
+                                    tx_wait  <= 0;
+                                    tx_phase <= 3;
+                                end if;
+                            end if;
+                        end if;
+                    when 3 =>
+                        if i2c_busy = '0' then
+                            if tx_wait < US_100 then
+                                tx_wait <= tx_wait + 1;
+                            else
+                                i2c_addr    <= LCD_ADDR;
+                                i2c_rw      <= '0';
+                                i2c_data_wr <= tx_byte(3 downto 0) & LCD_BL & '0' & '0' & tx_rs;
+                                i2c_ena     <= '1';
+                                if busy_prev = '0' and i2c_busy = '1' then
+                                    i2c_ena  <= '0';
+                                    tx_wait  <= 0;
+                                    tx_phase <= 4;
+                                end if;
+                            end if;
+                        end if;
+                    when 4 =>
+                        if i2c_busy = '0' then
+                            if tx_wait < US_100 then
+                                tx_wait <= tx_wait + 1;
+                            else
+                                tx_busy <= '0';
+                                tx_done <= '1';
+                            end if;
+                        end if;
+                end case;
+            end if;
+
+            case state is
+                when PWR_WAIT =>
+                    if delay_cnt < MS_50 then
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        init_step <= 0;
+                        state     <= LCD_INIT_SEND;
+                    end if;
+
+                when LCD_INIT_SEND =>
+                    if tx_busy = '0' and tx_start = '0' and tx_done = '0' then
+                        tx_rs <= LCD_RS_CMD;
+                        case init_step is
+                            when 0 => tx_byte <= x"30"; tx_nib_only <= '1';
+                            when 1 => tx_byte <= x"30"; tx_nib_only <= '1';
+                            when 2 => tx_byte <= x"30"; tx_nib_only <= '1';
+                            when 3 => tx_byte <= x"20"; tx_nib_only <= '1';
+                            when 4 => tx_byte <= x"28"; tx_nib_only <= '0';
+                            when 5 => tx_byte <= x"0C"; tx_nib_only <= '0';
+                            when 6 => tx_byte <= x"06"; tx_nib_only <= '0';
+                            when 7 => tx_byte <= x"01"; tx_nib_only <= '0';
+                        end case;
+                        tx_start <= '1';
+                        state    <= LCD_CMD_WAIT;
+                    end if;
+
+                when LCD_CMD_WAIT =>
+                    if tx_done = '1' then
+                        delay_cnt <= 0;
+                    elsif tx_busy = '0' and tx_start = '0' then
+                        if (init_step = 0 and delay_cnt < MS_5) or
+                           (init_step = 7 and delay_cnt < MS_5) or
+                           (delay_cnt < MS_1) then
+                            delay_cnt <= delay_cnt + 1;
+                        else
+                            delay_cnt <= 0;
+                            if init_step = 7 then
+                                busy_cnt <= 0;
+                                state    <= RTC_READ;
+                            else
+                                init_step <= init_step + 1;
+                                state     <= LCD_INIT_SEND;
+                            end if;
+                        end if;
+                    end if;
+
+                when RTC_READ =>
+                    if busy_prev = '0' and i2c_busy = '1' then
+                        busy_cnt <= busy_cnt + 1;
+                    end if;
+
+                    case busy_cnt is
+                        when 0 =>
+                            i2c_ena     <= '1';
+                            i2c_addr    <= DS3231_ADDR;
+                            i2c_rw      <= '0';
+                            i2c_data_wr <= x"00";
+                        when 1 =>
+                            i2c_rw <= '1';
+                        when 2 =>
+                            if i2c_busy = '0' then rtc_data(0) <= i2c_data_rd; end if;
+                        when 3 =>
+                            if i2c_busy = '0' then rtc_data(1) <= i2c_data_rd; end if;
+                        when 4 =>
+                            if i2c_busy = '0' then rtc_data(2) <= i2c_data_rd; end if;
+                        when 5 =>
+                            if i2c_busy = '0' then rtc_data(3) <= i2c_data_rd; end if;
+                        when 6 =>
+                            if i2c_busy = '0' then rtc_data(4) <= i2c_data_rd; end if;
+                        when 7 =>
+                            if i2c_busy = '0' then rtc_data(5) <= i2c_data_rd; end if;
+                            i2c_ena <= '0';
+                        when 8 =>
+                            if i2c_busy = '0' then
+                                rtc_data(6) <= i2c_data_rd;
+                                busy_cnt    <= 0;
+                                state       <= UPDATE_BUF;
+                            end if;
+                        when others =>
+                            null;
+                    end case;
+
+                when UPDATE_BUF =>
+                    char_idx <= 0;
+                    state    <= LCD_SHOW_L1_ADDR;
+
+                when LCD_SHOW_L1_ADDR =>
+                    if tx_busy = '0' and tx_start = '0' and tx_done = '0' then
+                        tx_byte     <= x"80";
+                        tx_rs       <= LCD_RS_CMD;
+                        tx_nib_only <= '0';
+                        tx_start    <= '1';
+                    elsif tx_done = '1' then
+                        char_idx <= 0;
+                        state    <= LCD_SHOW_L1_DATA;
+                    end if;
+
+                when LCD_SHOW_L1_DATA =>
+                    if tx_busy = '0' and tx_start = '0' and tx_done = '0' then
+                        tx_byte     <= line1(char_idx);
+                        tx_rs       <= LCD_RS_DATA;
+                        tx_nib_only <= '0';
+                        tx_start    <= '1';
+                    elsif tx_done = '1' then
+                        if char_idx = 15 then
+                            state <= LCD_SHOW_L2_ADDR;
+                        else
+                            char_idx <= char_idx + 1;
+                        end if;
+                    end if;
+
+                when LCD_SHOW_L2_ADDR =>
+                    if tx_busy = '0' and tx_start = '0' and tx_done = '0' then
+                        tx_byte     <= x"C0";
+                        tx_rs       <= LCD_RS_CMD;
+                        tx_nib_only <= '0';
+                        tx_start    <= '1';
+                    elsif tx_done = '1' then
+                        char_idx <= 0;
+                        state    <= LCD_SHOW_L2_DATA;
+                    end if;
+
+                when LCD_SHOW_L2_DATA =>
+                    if tx_busy = '0' and tx_start = '0' and tx_done = '0' then
+                        tx_byte     <= line2(char_idx);
+                        tx_rs       <= LCD_RS_DATA;
+                        tx_nib_only <= '0';
+                        tx_start    <= '1';
+                    elsif tx_done = '1' then
+                        if char_idx = 15 then
+                            delay_cnt <= 0;
+                            state     <= DELAY_REFRESH;
+                        else
+                            char_idx <= char_idx + 1;
+                        end if;
+                    end if;
+
+                when DELAY_REFRESH =>
+                    if delay_cnt < MS_500 then
+                        delay_cnt <= delay_cnt + 1;
+                    else
+                        delay_cnt <= 0;
+                        busy_cnt  <= 0;
+                        state     <= RTC_READ;
+                    end if;
+            end case;
+        end if;
+    end process;
+end architecture rtl;
