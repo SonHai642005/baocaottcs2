@@ -5,7 +5,7 @@
 **Sinh viên thực hiện:** Nguyễn Sơn Hải - MSSV: DT070213 - Lớp: D702 
 **Giảng viên hướng dẫn:** ThS. Nguyễn Thanh Ngọc 
 **Ngôn ngữ mô tả phần cứng:** VHDL (Xilinx Vivado 2022.2)
-
+**Video Demo:**https://drive.google.com/drive/folders/1PYbW1VS9ZYQz_KFLrLyj57aMQXerfclh?usp=sharing
 ---
 
 ## 1. Giới thiệu đề tài
@@ -73,17 +73,7 @@ Hệ thống được thiết kế bằng ngôn ngữ **VHDL** trên phần mề
 
 ---
 
-## 5. Hướng dẫn chạy thiết kế
-
-### 5.1. Phần mềm và phần cứng cần thiết
+## 5. Phần mềm và phần cứng cần thiết
 - Xilinx Vivado 2022.2
 - Bo mạch FPGA Digilent Arty A7-35T
 - Module DS3231, màn hình LCD, mạch chuyển đổi mức logic(3.3V-5V) và dây kết nối
-
-### 5.2. Các bước thực hiện
-1. Mở Vivado 2022.2 và tạo project mới chọn bo mạch **Arty A7-35T**.
-2. Thêm `ds3231_lcd_top.vhd` và `i2c_master.vhd` vào **Design Sources**.
-3. Thêm `tb_i2c_master.vhd` vào **Simulation Sources** (nếu muốn chạy mô phỏng).
-4. Đặt `ds3231_lcd_top.vhd` làm **Top Module** và thêm `arty_a7_35.xdc` vào **Constraints**.
-5. Chạy **Run Synthesis** → **Run Implementation** → **Generate Bitstream**.
-6. Kết nối bo mạch Arty A7-35T qua USB, mở **Hardware Manager** và nạp file `.bit` xuống FPGA.
