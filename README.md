@@ -42,8 +42,8 @@ Hệ thống được thiết kế bằng ngôn ngữ **VHDL** trên phần mề
 | :--- | :--- | :--- | :--- |
 | `clk` | E3 | LVCMOS33 | Xung nhịp hệ thống 100 MHz |
 | `rst` | D9 | LVCMOS33 | Nút nhấn reset |
-| `scl` | [Điền chân] | LVCMOS33 | Xung clock I2C |
-| `sda` | [Điền chân] | LVCMOS33 | Đường dữ liệu I2C |
+| `scl` | JA1 | LVCMOS33 | Xung clock I2C |
+| `sda` | JA2 | LVCMOS33 | Đường dữ liệu I2C |
 
 ---
 
