@@ -24,6 +24,7 @@ Hệ thống được thiết kế bằng ngôn ngữ **VHDL** trên phần mề
 | `i2c_master.vhd` | Module điều khiển giao tiếp I2C (tạo xung clock SCL, truyền/nhận dữ liệu SDA). |
 | `tb_i2c_master.vhd` | Testbench mô phỏng kiểm tra hoạt động của module `i2c_master.vhd`. |
 | `arty_a7_35.xdc` | Tệp ràng buộc chân vật lý trên bo mạch FPGA Digilent Arty A7-35T. |
+| `dong bo gio.cmd` | Script lấy thời gian hiện tại trên Windows và gửi qua cổng COM xuống mạch để đồng bộ giờ cho DS3231. |
 | `waveform.png` | Hình ảnh dạng sóng mô phỏng trên Vivado. |
 | `kit.jpg` | Hình ảnh bo mạch / phần cứng thực tế. |
 | `lcd hien nen xanh.jpg` | Hình ảnh thử nghiệm LCD sáng nền xanh. |
